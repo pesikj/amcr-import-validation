@@ -170,3 +170,18 @@ def test_agent_error_output_saved(tmp_path):
     run_round(1, tmp_path, deps(tmp_path, generator=Failing()), [])
     text = (tmp_path / "round-001" / "error.txt").read_text()
     assert "agent-stdout-marker" in text and "agent-stderr-marker" in text
+
+
+def test_round_logs_progress(tmp_path, caplog):
+    caplog.set_level("INFO", logger="amcr_import_validation")
+    run_round(1, tmp_path, deps(tmp_path), [])
+    text = caplog.text
+    for needle in ("Round 1 [", "generating attack", "Attack 1", "static evaluation", "verdict run",
+                   "snapshot before", "running import", "snapshot after", "live evaluation", "code_bug"):
+        assert needle in text, needle
+
+
+def test_static_reject_logged(tmp_path, caplog):
+    caplog.set_level("INFO", logger="amcr_import_validation")
+    run_round(1, tmp_path, deps(tmp_path, static=REJECT), [])
+    assert "verdict reject" in caplog.text and "skipping live run" in caplog.text

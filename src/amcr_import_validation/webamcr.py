@@ -1,6 +1,7 @@
 """HTTP client for the aiscr-webamcr bulk import ("Hromadný import") admin endpoints."""
 
 import html
+import logging
 import re
 import time
 from collections.abc import Callable
@@ -8,6 +9,8 @@ from pathlib import Path
 
 import httpx
 from pydantic import BaseModel
+
+log = logging.getLogger(__name__)
 
 TERMINAL_PHASES = ("finished", "stopped", "canceled", "failed")
 AWAITING_APPROVAL = "awaiting_approval"
@@ -83,6 +86,7 @@ class WebamcrClient:
         )
         if resp.status_code not in (301, 302):
             raise PreconditionError(f"login failed for {self.user} (HTTP {resp.status_code})")
+        log.info("Logged in to %s as %s", self.base_url, self.user)
 
     def upload(self, zip_path: Path, performed_action: str, null_values: str, continue_on_error: bool) -> str:
         path = "/admin/import-data/"
@@ -166,12 +170,20 @@ class WebamcrClient:
                 stuck_timeout_s: float, poll_interval_s: float, stop_grace_s: float = 300) -> JobResult:
         """Upload, wait for validation, approve, wait for a terminal phase; detect stuck jobs."""
         job_id = self.upload(zip_path, performed_action, null_values, continue_on_error)
+        log.info("Uploaded %s, job %s", zip_path.name, job_id)
         result = JobResult(job_id=job_id, final_phase=None)
+        last_phase: object = object()
         last_key, last_change = None, self.clock()
         while True:
             p = self.progress(job_id)
             result.last_progress = p
             phase = p.get("phase")
+            if phase != last_phase:
+                log.info("  job %s: phase %s%s", job_id, phase,
+                         f" ({p.get('status_message')})" if p.get("status_message") else "")
+                last_phase = phase
+            else:
+                log.debug("  job %s: %s", job_id, {k: p.get(k) for k in PROGRESS_KEYS})
             key = tuple(p.get(k) for k in PROGRESS_KEYS)
             if key != last_key:
                 result.progress_history.append({k: p.get(k) for k in PROGRESS_KEYS} | {"t": self.clock()})
@@ -186,14 +198,17 @@ class WebamcrClient:
                 except httpx.HTTPError as exc:
                     start_error = f"{type(exc).__name__}: {exc}"
                 if start_error:
+                    log.warning("  job %s: approval failed: %s", job_id, start_error)
                     result.start_error = start_error
                     result.final_phase = phase
                     result.stop_status = self._abort(job_id, phase)
                     return result
                 result.approved = True
+                log.info("  job %s: approved", job_id)
                 last_change = self.clock()
             elif self.clock() - last_change > stuck_timeout_s:
                 result.stuck, result.stuck_phase, result.final_phase = True, phase, phase
+                log.warning("  job %s: no progress for %ss in phase %s — stopping it", job_id, stuck_timeout_s, phase)
                 result.stop_status = self._abort(job_id, phase)
                 self._wait_terminal(job_id, result, stop_grace_s, poll_interval_s)
                 return result

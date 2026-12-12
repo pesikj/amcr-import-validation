@@ -233,3 +233,14 @@ def test_start_transport_error_recorded_and_job_cancelled(tmp_path):
     res = c.run_job(tmp_path / "b.zip", "insert", "", False, 600, 1)
     assert "ReadTimeout" in res.start_error
     assert ("POST", f"/data-import-cancel/{JOB}") in srv.calls
+
+
+def test_phase_transitions_logged(tmp_path, caplog):
+    caplog.set_level("INFO", logger="amcr_import_validation")
+    srv = Server(["validating", "validating", "awaiting_approval", "importing", "finished"])
+    (tmp_path / "b.zip").write_bytes(b"zip")
+    client(srv).run_job(tmp_path / "b.zip", "insert", "", False, 600, 1)
+    text = caplog.text
+    assert f"job {JOB}" in text and "approved" in text
+    assert text.count("phase validating") == 1  # only on change
+    assert "phase finished" in text

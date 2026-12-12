@@ -50,7 +50,23 @@ Environment variables:
 ```bash
 uv run amcr-import-validation run --rounds 5 --max-minutes 240
 uv run amcr-import-validation run --rounds 5 --resume runs/20261212-170000   # continue a run
+uv run amcr-import-validation run --rounds 1 -v   # debug: every poll, agent CLI timings
 ```
+
+Progress is logged to the terminal (stderr), e.g.:
+
+```
+17:56:02 INFO    Round 3 [   0s]: generating attack (claude opus) …
+17:59:40 INFO    Round 3 [ 218s]: attack 'dup-delete-rows' — DELETE batch lists the same record twice
+17:59:40 INFO    Round 3 [ 218s]: static evaluation (codex gpt-6.1-terra) …
+18:01:12 INFO    Round 3 [ 310s]: static verdict run (confidence 0.70): …
+18:01:21 INFO    Uploaded batch.zip, job AbCd…
+18:01:21 INFO      job AbCd…: phase validating
+18:01:30 INFO      job AbCd…: approved
+18:01:52 INFO    Round 3 [ 350s]: live verdict code_bug / validation_gap: …
+```
+
+`-q` shows only warnings and errors.
 
 Exit code 2 means a precondition failed (missing env, maintenance off, login failed,
 another import running).

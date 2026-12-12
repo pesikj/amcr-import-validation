@@ -1,7 +1,9 @@
 """Headless CLI backends (Claude Code, Codex) that return a validated pydantic model."""
 
 import json
+import logging
 import subprocess
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
@@ -12,6 +14,8 @@ from amcr_import_validation.config import RoleConfig
 from amcr_import_validation.db import READONLY_ROLE
 
 Runner = Callable[[list[str], str, Path], subprocess.CompletedProcess]
+
+log = logging.getLogger(__name__)
 
 DB_CONTAINER = "aiscr-webamcr-db-1"
 AGENT_TIMEOUT_S = 3600
@@ -45,7 +49,11 @@ class AgentBackend(Protocol):
 
 
 def default_runner(argv: list[str], stdin: str, cwd: Path) -> subprocess.CompletedProcess:
-    return subprocess.run(argv, input=stdin, cwd=cwd, capture_output=True, text=True, timeout=AGENT_TIMEOUT_S)
+    started = time.monotonic()
+    log.debug("running %s in %s", " ".join(argv[:2]), cwd)
+    proc = subprocess.run(argv, input=stdin, cwd=cwd, capture_output=True, text=True, timeout=AGENT_TIMEOUT_S)
+    log.debug("%s finished in %.0fs (exit %d)", " ".join(argv[:2]), time.monotonic() - started, proc.returncode)
+    return proc
 
 
 def _validate(model: type[BaseModel], data: object, proc: subprocess.CompletedProcess) -> BaseModel:

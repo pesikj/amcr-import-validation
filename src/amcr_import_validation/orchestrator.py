@@ -1,6 +1,7 @@
 """The round loop: generate -> static evaluate -> run live -> live evaluate -> record."""
 
 import json
+import logging
 import subprocess
 import time
 import traceback
@@ -21,6 +22,8 @@ from amcr_import_validation.models import Expected, HistoryEntry, LiveVerdict
 from amcr_import_validation.roles import run_generator, run_live, run_static
 from amcr_import_validation.snapshot import db_snapshot, diff_snapshots
 from amcr_import_validation.webamcr import PreconditionError, UploadRejected, WebamcrClient
+
+log = logging.getLogger(__name__)
 
 LOG_CONTAINERS = ("aiscr-webamcr-web-1", "aiscr-webamcr-celery_worker-1")
 LOG_TAIL_LINES = 3000
@@ -78,6 +81,7 @@ def _fail(rd: RoundDir, entry: HistoryEntry, exc: BaseException) -> HistoryEntry
     if isinstance(exc, AgentError):
         text += f"\n----- agent stdout -----\n{exc.stdout}\n----- agent stderr -----\n{exc.stderr}\n"
     rd.error_txt.write_text(text)
+    log.warning("Round %d: %s — %s (details: %s)", entry.round, entry.stage, entry.reason, rd.error_txt)
     return entry
 
 
@@ -85,12 +89,22 @@ def run_round(n: int, run_dir: Path, deps: Deps, history: list[HistoryEntry]) ->
     cfg, rd = deps.cfg, round_dir(run_dir, n)
     rd.path.mkdir(parents=True, exist_ok=True)
     attack_id = title = None
+    t0 = time.monotonic()
+
+    def step(msg: str, *args) -> None:
+        log.info("Round %d [%4.0fs]: " + msg, n, time.monotonic() - t0, *args)
+
     try:
+        step("generating attack (%s %s) …", cfg.roles["generator"].cli, cfg.roles["generator"].model)
         gen = run_generator(deps.generator, cfg, rd, history)
         attack_id, title = gen.attack_id, gen.title
         zip_batch(rd)
+        step("attack '%s' — %s", attack_id, title)
+        step("static evaluation (%s %s) …", cfg.roles["static_evaluator"].cli, cfg.roles["static_evaluator"].model)
         static = run_static(deps.static_evaluator, cfg, rd)
+        step("static verdict %s (confidence %.2f): %s", static.verdict, static.confidence, static.predicted_failure)
         if static.verdict == "reject":
+            step("skipping live run")
             return HistoryEntry(round=n, attack_id=attack_id, title=title, stage="static_rejected",
                                 reason=static.predicted_failure or static.reasoning)
 
@@ -99,27 +113,34 @@ def run_round(n: int, run_dir: Path, deps: Deps, history: list[HistoryEntry]) ->
         expected = Expected.model_validate_json(rd.expected_json.read_text())
         idents = batch_idents(rd)
         all_idents = sorted({i for values in idents.values() for i in values})
+        step("snapshot before (%d idents in %d files) …", len(all_idents), len(idents))
         pre, pre_fedora = deps.snapshot_fn(idents), deps.fedora_fn(all_idents)
         _dump(rd.pre_snapshot_json, pre)
         _dump(rd.pre_fedora_json, pre_fedora)
 
         started = datetime.now(UTC)
+        step("running import (%s, continue_on_error=%s) …", expected.performed_action, expected.continue_on_error)
         try:
             job = deps.client.run_job(rd.zip_path, expected.performed_action, expected.null_values,
                                       expected.continue_on_error, cfg.stuck_timeout_s, cfg.poll_interval_s)
         except UploadRejected as exc:
             return _fail(rd, HistoryEntry(round=n, attack_id=attack_id, title=title, stage="upload_rejected",
                                           reason=str(exc)), exc)
+        step("import ended: phase %s%s%s", job.final_phase, ", STUCK" if job.stuck else "",
+             f", start error: {job.start_error}" if job.start_error else "")
         if job.job_id:
             deps.client.download_report(job.job_id, rd.report_xlsx)
+        step("snapshot after …")
 
         post, post_fedora = deps.snapshot_fn(idents), deps.fedora_fn(all_idents)
         _dump(rd.post_snapshot_json, post)
         _dump(rd.post_fedora_json, post_fedora)
         rd.logs_txt.write_text(deps.logs_fn(started))
 
+        step("live evaluation (%s %s) …", cfg.roles["live_evaluator"].cli, cfg.roles["live_evaluator"].model)
         live = run_live(deps.live_evaluator, cfg, rd, diff_snapshots(pre, post), diff_fedora(pre_fedora, post_fedora),
                         job)
+        step("live verdict %s / %s: %s", live.outcome, live.category, live.summary)
         return HistoryEntry(round=n, attack_id=attack_id, title=title, stage="live", outcome=live.outcome,
                             category=live.category, summary=live.summary)
     except PreconditionError:
@@ -177,19 +198,23 @@ def run(cfg: Config, rounds: int, max_minutes: float, run_dir: Path | None = Non
     run_dir.mkdir(parents=True, exist_ok=True)
     history_path = run_dir / "history.jsonl"
     history = _read_history(history_path)
+    log.info("Run directory %s (%d previous rounds)", run_dir, len(history))
     deps = deps or default_deps(cfg)
     start = clock()
     first = max((int(p.name.removeprefix("round-")) for p in run_dir.glob("round-*")), default=0) + 1
     try:
         for n in range(first, first + rounds):
             if clock() - start > max_minutes * 60:
+                log.info("Time budget of %s min reached, stopping", max_minutes)
                 break
             entry = run_round(n, run_dir, deps, history)
             history.append(entry)
             with history_path.open("a") as fh:
                 fh.write(entry.model_dump_json() + "\n")
             write_findings(run_dir, history)
-            print(f"round {n}: {entry.stage} {entry.outcome or ''} {entry.title or ''}".rstrip(), flush=True)
+            bugs = sum(1 for e in history if e.outcome == "code_bug")
+            log.info("Round %d done: %s%s — %d bug(s) so far", n, entry.stage,
+                     f" / {entry.outcome}" if entry.outcome else "", bugs)
     finally:
         write_findings(run_dir, history)
     return run_dir

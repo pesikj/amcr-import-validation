@@ -33,3 +33,16 @@ def test_config_error_exit_code_2(monkeypatch, capsys):
     monkeypatch.setattr(cli, "load_config", bad)
     assert cli.main(["run"]) == 2
     assert "AMCR_ADMIN_USER" in capsys.readouterr().err
+
+
+def test_verbosity_flags(monkeypatch):
+    import logging
+
+    monkeypatch.setattr(cli, "load_config", lambda path: "CFG")
+    monkeypatch.setattr(cli, "run", lambda *a, **k: Path("r"))
+    cli.main(["run", "-v"])
+    assert logging.getLogger("amcr_import_validation").getEffectiveLevel() == logging.DEBUG
+    cli.main(["run", "-q"])
+    assert logging.getLogger("amcr_import_validation").getEffectiveLevel() == logging.WARNING
+    cli.main(["run"])
+    assert logging.getLogger("amcr_import_validation").getEffectiveLevel() == logging.INFO
