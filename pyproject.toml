@@ -1,0 +1,31 @@
+[project]
+name = "amcr-import-validation"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Jiří Pešík", email = "15179154+pesikj@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "httpx>=0.29.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic>=2.14.4",
+]
+
+[project.scripts]
+amcr-import-validation = "amcr_import_validation:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["live: needs the running aiscr-webamcr stack"]
+addopts = "-m 'not live'"
