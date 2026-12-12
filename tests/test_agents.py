@@ -91,3 +91,14 @@ def test_codex_missing_last_message_raises(tmp_path):
 def test_make_backend():
     assert isinstance(make_backend(RoleConfig(cli="claude", model="opus")), ClaudeCli)
     assert isinstance(make_backend(RoleConfig(cli="codex", model="t")), CodexCli)
+
+
+def test_relative_workdir_is_made_absolute(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "rel").mkdir()
+    fake = FakeRunner(last_message=json.dumps({"verdict": "run"}))
+    CodexCli("terra", runner=fake).run(AgentCall(prompt="p", workdir=Path("rel"), output_model=Verdictish))
+    argv = fake.argv
+    for flag in ("-C", "--output-schema", "-o"):
+        assert Path(argv[argv.index(flag) + 1]).is_absolute(), flag
+    assert fake.cwd.is_absolute()

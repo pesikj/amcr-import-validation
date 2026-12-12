@@ -6,7 +6,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from amcr_import_validation.config import RoleConfig
 
@@ -29,6 +29,14 @@ class AgentCall(BaseModel):
     output_model: type[BaseModel]
     read_dirs: list[Path] = []
     allow_db_shell: bool = False
+
+    @field_validator("workdir", "read_dirs")
+    @classmethod
+    def _absolute(cls, value):
+        # CLIs are started with cwd=workdir, so relative paths would resolve twice.
+        if isinstance(value, list):
+            return [Path(v).resolve() for v in value]
+        return Path(value).resolve()
 
 
 class AgentBackend(Protocol):
