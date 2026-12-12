@@ -5,11 +5,11 @@ model = "opus"
 
 [roles.static_evaluator]
 cli = "codex"
-model = "codex-terra"  # TODO: set the exact Codex Terra model id
+model = "gpt-6.1-terra"
 
 [roles.live_evaluator]
 cli = "codex"
-model = "codex-terra"  # TODO: set the exact Codex Terra model id
+model = "gpt-6.1-terra"
 
 [tuning]
 stuck_timeout_s = 600
