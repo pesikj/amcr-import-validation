@@ -36,3 +36,8 @@ def test_empty_result_is_empty_list():
 @pytest.mark.live
 def test_live_query():
     assert PsqlDocker("aiscr-webamcr-db-1", "aiscrrestore").query("SELECT 1 AS one") == [{"one": 1}]
+
+
+def test_multiline_json_agg_output():
+    fake = FakeRunner(stdout='[{"a":1}, \n {"a":2}]\n')
+    assert PsqlDocker("db1", "aiscr", runner=fake).query("SELECT a FROM t") == [{"a": 1}, {"a": 2}]

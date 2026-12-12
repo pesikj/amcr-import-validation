@@ -35,8 +35,8 @@ class PsqlDocker:
         proc = self.runner(argv, script)
         if proc.returncode != 0:
             raise DbError(proc.stderr.strip() or f"psql exited with {proc.returncode}")
-        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        out = proc.stdout.strip()
         try:
-            return json.loads(lines[-1]) if lines else []
+            return json.loads(out) if out else []
         except json.JSONDecodeError as exc:
             raise DbError(f"unparsable psql output: {proc.stdout[:300]}") from exc
