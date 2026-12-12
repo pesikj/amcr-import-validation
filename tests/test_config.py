@@ -48,3 +48,23 @@ def test_load_config_missing_credentials(tmp_path):
 def test_unknown_cli_rejected(tmp_path):
     with pytest.raises(ValueError):
         load_config(write_toml(tmp_path, generator_cli="gpt"), CREDS)
+
+
+def test_read_env_file(tmp_path):
+    from amcr_import_validation.config import read_env_file
+
+    p = tmp_path / ".env"
+    p.write_text('# comment\nAMCR_ADMIN_USER=a@b.cz\nexport AMCR_ADMIN_PASSWORD="p=w"\n\nBROKEN\n')
+    assert read_env_file(p) == {"AMCR_ADMIN_USER": "a@b.cz", "AMCR_ADMIN_PASSWORD": "p=w"}
+    assert read_env_file(tmp_path / "missing") == {}
+
+
+def test_process_env_overrides_env_file(tmp_path, monkeypatch):
+    from amcr_import_validation.config import read_env_file  # noqa: F401
+
+    (tmp_path / ".env").write_text("AMCR_ADMIN_USER=file@x\nAMCR_ADMIN_PASSWORD=f\n")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AMCR_ADMIN_USER", "proc@x")
+    monkeypatch.delenv("AMCR_ADMIN_PASSWORD", raising=False)
+    cfg = load_config(write_toml(tmp_path))
+    assert cfg.admin_user == "proc@x" and cfg.admin_password == "f"

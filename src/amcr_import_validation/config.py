@@ -36,9 +36,27 @@ class Config(BaseModel):
     db_container: str = "aiscr-webamcr-db-1"
 
 
+def read_env_file(path: Path) -> dict[str, str]:
+    """Parse a simple KEY=VALUE .env file (comments, ``export`` prefix and quotes allowed)."""
+    if not path.exists():
+        return {}
+    values: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.removeprefix("export ").partition("=")
+        values[key.strip()] = value.strip().strip("'\"")
+    return values
+
+
 def load_config(config_path: Path, env: Mapping[str, str] | None = None) -> Config:
-    """Load config: TOML provides ``roles`` and ``[tuning]``; ``AMCR_<FIELD>`` env vars the rest."""
-    env = os.environ if env is None else env
+    """Load config: TOML provides ``roles`` and ``[tuning]``; ``AMCR_<FIELD>`` env vars the rest.
+
+    Without an explicit ``env``, ``./.env`` is read and the process environment overrides it.
+    """
+    if env is None:
+        env = {**read_env_file(Path(".env")), **os.environ}
     missing = [name for name in REQUIRED_ENV if not env.get(name)]
     if missing:
         raise ValueError(f"Missing required environment variables: {', '.join(missing)}")
