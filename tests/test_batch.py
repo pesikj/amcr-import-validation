@@ -44,3 +44,13 @@ def test_batch_idents_skips_empty(tmp_path):
 def test_batch_idents_header_only_or_empty_file(tmp_path):
     rd = make_batch(tmp_path, {"a.csv": b"ident_cely\n", "b.csv": b""})
     assert batch_idents(rd) == {"a": [], "b": []}
+
+
+def test_batch_idents_huge_field_does_not_crash(tmp_path):
+    rd = make_batch(tmp_path, {"dokumenty.csv": b"ident_cely,popis\nC-DT-1," + b"x" * 300_000 + b"\n"})
+    assert batch_idents(rd) == {"dokumenty": ["C-DT-1"]}
+
+
+def test_batch_idents_unbalanced_quotes_do_not_crash(tmp_path):
+    rd = make_batch(tmp_path, {"dokumenty.csv": b'ident_cely,popis\nC-DT-1,"open quote\nC-DT-2,x\n'})
+    assert isinstance(batch_idents(rd)["dokumenty"], list)

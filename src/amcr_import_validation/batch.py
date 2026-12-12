@@ -2,6 +2,7 @@
 
 import csv
 import io
+import sys
 import zipfile
 from pathlib import Path
 
@@ -45,11 +46,19 @@ def zip_batch(rd: RoundDir) -> Path:
     return rd.zip_path
 
 
+csv.field_size_limit(sys.maxsize)
+
+
 def batch_idents(rd: RoundDir) -> dict[str, list[str]]:
     """Mapper key (CSV stem) -> non-empty first-column values of data rows."""
     result: dict[str, list[str]] = {}
     for csv_path in sorted(rd.batch_dir.glob("*.csv")):
         text = csv_path.read_bytes().decode("utf-8-sig", errors="replace")
-        rows = list(csv.reader(io.StringIO(text)))
+        rows: list[list[str]] = []
+        try:
+            rows = list(csv.reader(io.StringIO(text)))
+        except csv.Error:
+            # Malformed CSV is a legitimate attack: fall back to the text before the first comma per line.
+            rows = [[line.split(",", 1)[0].strip('"')] for line in text.splitlines()]
         result[csv_path.stem] = [row[0].strip() for row in rows[1:] if row and row[0].strip()]
     return result
