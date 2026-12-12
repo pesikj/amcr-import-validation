@@ -69,7 +69,7 @@ attacker's assumptions about what "worked".
 - Fedora is in scope: the import writes to Fedora in separate transactions
   (`cron/tasks.py` ~2363–3353), so DB/Fedora divergence counts as broken.
 - Database may be modified freely; no reset between runs.
-- This repo: Python ≥3.11, uv project (`src/amcr_import_validation`).
+- This repo: Python ≥3.15, uv project (`src/amcr_import_validation`).
 - Both CLIs are installed: `claude` and `codex` (0.174, `codex exec`).
 
 ## Approaches considered

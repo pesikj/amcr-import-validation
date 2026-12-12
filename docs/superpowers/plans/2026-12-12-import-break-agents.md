@@ -6,13 +6,13 @@
 
 **Architecture:** Deterministic Python orchestrator (`src/amcr_import_validation/`) owns all I/O with the stack (HTTP admin, Postgres, Fedora; no direct Redis access). LLM roles are invoked through headless CLIs (`claude -p`, `codex exec`) behind one `AgentBackend` interface returning schema-validated JSON. Every round writes its artifacts into `runs/<ts>/round-NNN/`.
 
-**Tech Stack:** Python 3.11, uv, httpx, psycopg[binary] 3, jsonschema, pytest, pytest-httpx not used (use `httpx.MockTransport`).
+**Tech Stack:** Python 3.15, uv, httpx, psycopg[binary] 3, jsonschema, pytest, pytest-httpx not used (use `httpx.MockTransport`).
 
 **Spec:** `docs/superpowers/specs/2026-12-12-import-break-agents-design.md`
 
 ## Global Constraints
 
-- Python `>=3.11`; package `amcr_import_validation` under `src/`; console script `amcr-import-validation`.
+- Python `>=3.15`; package `amcr_import_validation` under `src/`; console script `amcr-import-validation`.
 - Webamcr base URL default `http://localhost:8000`; login `POST /accounts/login/` with fields `username` (the user's email — `USERNAME_FIELD = "email"`), `password`, `csrfmiddlewaretoken`.
 - Upload `POST /admin/import-data/` multipart: `data_file` (zip), `performed_action` ∈ `insert|update|delete`, `null_values` (str, ≤200 chars, optional), `continue_on_error` (checkbox: send `"on"` or omit), `csrfmiddlewaretoken`.
 - Progress `GET /data-import-progress/<job_id>` → JSON with `phase`, `status`, `status_message`, `failure_reason`, `invalid_records`, `validation_results`, `serialized_results`, `report_saved_path`, … ; approve `POST /data-import-start/<job_id>`; cancel `POST /data-import-cancel/<job_id>`; report `GET /data-import-progress-report/<job_id>` (xlsx). AJAX POSTs need header `X-CSRFToken`.
