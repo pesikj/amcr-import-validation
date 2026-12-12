@@ -33,6 +33,8 @@ class JobResult(BaseModel):
     upload_error: str | None = None
     approved: bool = False
     start_error: str | None = None
+    stuck_phase: str | None = None
+    stop_status: int | None = None
     progress_history: list[dict] = []
     last_progress: dict | None = None
 
@@ -101,14 +103,25 @@ class WebamcrClient:
         errors = re.findall(r'<(?:ul class="errorlist"|p class="errornote")[^>]*>(.*?)</(?:ul|p)>', resp.text, re.S)
         if errors:
             raise UploadRejected(" | ".join(_text(e) for e in errors))
+        if 'enctype="multipart/form-data"' in resp.text:
+            # webamcr re-renders the bare form on validation errors without showing them
+            raise UploadRejected(f"upload form re-rendered without a job (form validation failed): "
+                                 f"{_text(resp.text, 300)}")
         raise PreconditionError(f"upload did not start a job: {_text(resp.text)}")
 
     def progress(self, job_id: str) -> dict:
-        resp = self.http.get(f"/data-import-progress/{job_id}")
+        """Current job progress; never raises — transport errors and odd bodies give ``phase: None``."""
         try:
-            return resp.json() | {"http_status": resp.status_code}
+            resp = self.http.get(f"/data-import-progress/{job_id}")
+        except httpx.HTTPError as exc:
+            return {"http_status": None, "phase": None, "error": f"{type(exc).__name__}: {exc}"}
+        try:
+            data = resp.json()
         except ValueError:
             return {"http_status": resp.status_code, "phase": None, "raw": resp.text[:500]}
+        if not isinstance(data, dict):
+            return {"http_status": resp.status_code, "phase": None, "raw": str(data)[:500]}
+        return data | {"http_status": resp.status_code}
 
     def _post_ajax(self, path: str) -> httpx.Response:
         return self.http.post(path, headers=self._ajax_headers("/admin/import-data/"))
@@ -117,7 +130,29 @@ class WebamcrClient:
         return self._post_ajax(f"/data-import-start/{job_id}")
 
     def cancel(self, job_id: str) -> httpx.Response:
+        """Cancel a job that is validating or awaiting approval."""
         return self._post_ajax(f"/data-import-cancel/{job_id}")
+
+    def stop(self, job_id: str) -> httpx.Response:
+        """Stop a running import (sets the stop sentinel the import task checks)."""
+        return self.http.get(f"/data-import-stop/{job_id}")
+
+    def _abort(self, job_id: str, phase: str | None) -> int | None:
+        try:
+            resp = self.stop(job_id) if phase == "importing" else self.cancel(job_id)
+            return resp.status_code
+        except httpx.HTTPError:
+            return None
+
+    def _wait_terminal(self, job_id: str, result: JobResult, grace_s: float, poll_interval_s: float) -> None:
+        deadline = self.clock() + grace_s
+        while self.clock() < deadline:
+            p = self.progress(job_id)
+            result.last_progress = p
+            if p.get("phase") in TERMINAL_PHASES:
+                result.final_phase = p["phase"]
+                return
+            self.sleep(poll_interval_s)
 
     def download_report(self, job_id: str, dest: Path) -> bool:
         resp = self.http.get(f"/data-import-progress-report/{job_id}")
@@ -128,7 +163,7 @@ class WebamcrClient:
 
     # -- whole job ---------------------------------------------------------
     def run_job(self, zip_path: Path, performed_action: str, null_values: str, continue_on_error: bool,
-                stuck_timeout_s: float, poll_interval_s: float) -> JobResult:
+                stuck_timeout_s: float, poll_interval_s: float, stop_grace_s: float = 300) -> JobResult:
         """Upload, wait for validation, approve, wait for a terminal phase; detect stuck jobs."""
         job_id = self.upload(zip_path, performed_action, null_values, continue_on_error)
         result = JobResult(job_id=job_id, final_phase=None)
@@ -145,17 +180,21 @@ class WebamcrClient:
                 result.final_phase = phase
                 return result
             if phase == AWAITING_APPROVAL and not result.approved:
-                resp = self.start(job_id)
-                if resp.status_code >= 400:
-                    result.start_error = f"HTTP {resp.status_code}: {resp.text[:500]}"
+                try:
+                    resp = self.start(job_id)
+                    start_error = f"HTTP {resp.status_code}: {resp.text[:500]}" if resp.status_code >= 400 else None
+                except httpx.HTTPError as exc:
+                    start_error = f"{type(exc).__name__}: {exc}"
+                if start_error:
+                    result.start_error = start_error
                     result.final_phase = phase
-                    self.cancel(job_id)
+                    result.stop_status = self._abort(job_id, phase)
                     return result
                 result.approved = True
                 last_change = self.clock()
             elif self.clock() - last_change > stuck_timeout_s:
-                result.stuck = True
-                result.final_phase = phase
-                self.cancel(job_id)
+                result.stuck, result.stuck_phase, result.final_phase = True, phase, phase
+                result.stop_status = self._abort(job_id, phase)
+                self._wait_terminal(job_id, result, stop_grace_s, poll_interval_s)
                 return result
             self.sleep(poll_interval_s)
