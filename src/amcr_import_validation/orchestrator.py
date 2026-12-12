@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict
 from amcr_import_validation.agents import AgentError, make_backend
 from amcr_import_validation.batch import RoundDir, batch_idents, round_dir, zip_batch
 from amcr_import_validation.config import Config
-from amcr_import_validation.db import PsqlDocker
+from amcr_import_validation.db import PsqlDocker, ensure_readonly_role
 from amcr_import_validation.fedora import diff_fedora, fedora_snapshot
 from amcr_import_validation.maintenance import is_maintenance_on
 from amcr_import_validation.models import Expected, HistoryEntry, LiveVerdict
@@ -52,6 +52,7 @@ def docker_logs(since: datetime) -> str:
 
 def default_deps(cfg: Config) -> Deps:
     db = PsqlDocker(cfg.db_container, cfg.db_name)
+    ensure_readonly_role(cfg.db_container, cfg.db_name)
     auth = (cfg.fedora_user, cfg.fedora_password) if cfg.fedora_user else None
     client = WebamcrClient(cfg.base_url, cfg.admin_user, cfg.admin_password)
     client.login()

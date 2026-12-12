@@ -9,6 +9,7 @@ from typing import Protocol
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from amcr_import_validation.config import RoleConfig
+from amcr_import_validation.db import READONLY_ROLE
 
 Runner = Callable[[list[str], str, Path], subprocess.CompletedProcess]
 
@@ -64,19 +65,19 @@ class ClaudeCli:
         self.model, self.runner, self.db_container = model, runner, db_container
 
     def command(self, call: AgentCall) -> list[str]:
-        tools = ["Read", "Grep", "Glob", "Write", "Edit"]
+        # Read anywhere; write only inside the working (round) directory. Unscoped Write/Edit
+        # rules would allow writing anywhere, including the system under test.
+        tools = ["Read", "Grep", "Glob", "Write(./**)", "Edit(./**)"]
         if call.allow_db_shell:
-            tools.append(f"Bash(docker exec {self.db_container} psql:*)")
+            tools.append(f"Bash(docker exec {self.db_container} psql -U {READONLY_ROLE}:*)")
         argv = [
             "claude", "-p",
             "--model", self.model,
             "--output-format", "json",
             "--json-schema", json.dumps(call.output_model.model_json_schema()),
-            "--permission-mode", "acceptEdits",
+            "--permission-mode", "default",
             "--allowedTools", ",".join(tools),
         ]
-        for d in call.read_dirs:
-            argv += ["--add-dir", str(d)]
         return argv
 
     def run(self, call: AgentCall) -> BaseModel:

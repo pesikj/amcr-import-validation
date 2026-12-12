@@ -38,7 +38,7 @@ Environment variables:
 | `AMCR_ADMIN_PASSWORD` | — (required) | |
 | `AMCR_FEDORA_USER` / `AMCR_FEDORA_PASSWORD` | empty | Fedora credentials (local: `FEDORA_ADMIN_USER*` in webamcr secrets) |
 | `AMCR_BASE_URL` | `https://localhost:8000` | |
-| `AMCR_DB_NAME` | `aiscrrestore` | queried via `docker exec aiscr-webamcr-db-1 psql` |
+| `AMCR_DB_NAME` | `aiscrrestore` | queried via `docker exec aiscr-webamcr-db-1 psql`; the generator uses the SELECT-only role `amcr_import_readonly`, created automatically on first run |
 | `AMCR_FEDORA_BASE_URL` | `http://localhost:8081/rest/AMCR` | |
 | `AMCR_WEBAMCR_DIR`, `AMCR_EXPORT_SQL_DIR`, `AMCR_RUNS_DIR` | sibling repos, `runs` | |
 

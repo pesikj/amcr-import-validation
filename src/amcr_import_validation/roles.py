@@ -11,6 +11,7 @@ from pydantic import ValidationError
 from amcr_import_validation.agents import AgentBackend, AgentCall, AgentError
 from amcr_import_validation.batch import RoundDir
 from amcr_import_validation.config import Config
+from amcr_import_validation.db import READONLY_ROLE
 from amcr_import_validation.models import Expected, GeneratorResult, HistoryEntry, LiveVerdict, StaticVerdict
 from amcr_import_validation.webamcr import JobResult
 
@@ -26,7 +27,7 @@ def _prompt(name: str, cfg: Config, rd: RoundDir, **extra: str) -> str:
 
 
 def db_command(cfg: Config) -> str:
-    return f"docker exec {cfg.db_container} psql -U postgres -d {cfg.db_name} -X -A -c"
+    return f"docker exec {cfg.db_container} psql -U {READONLY_ROLE} -d {cfg.db_name} -X -A -c"
 
 
 def run_generator(backend: AgentBackend, cfg: Config, rd: RoundDir, history: list[HistoryEntry]) -> GeneratorResult:

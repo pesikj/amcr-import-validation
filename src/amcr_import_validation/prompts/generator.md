@@ -32,7 +32,7 @@ was learned (e.g. a handled case suggests a neighbouring unhandled one).
 ## Real data
 
 Use real identifiers (`ident_cely`, `HES-…` heslar codes, `ORG-…`, users) from the database.
-Query it ONLY with this exact command prefix (read-only; anything else is denied):
+Query it ONLY with this exact command prefix (a SELECT-only role; anything else is denied):
 
     $db_cmd "BEGIN READ ONLY; <your SELECT>; ROLLBACK;"
 

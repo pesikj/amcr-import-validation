@@ -40,3 +40,26 @@ class PsqlDocker:
             return json.loads(out) if out else []
         except json.JSONDecodeError as exc:
             raise DbError(f"unparsable psql output: {proc.stdout[:300]}") from exc
+
+
+READONLY_ROLE = "amcr_import_readonly"
+
+_READONLY_ROLE_SQL = f"""
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{READONLY_ROLE}') THEN
+    CREATE ROLE {READONLY_ROLE} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE;
+  END IF;
+END $$;
+GRANT pg_read_all_data TO {READONLY_ROLE};
+ALTER ROLE {READONLY_ROLE} SET default_transaction_read_only = on;
+"""
+
+
+def ensure_readonly_role(container: str, dbname: str, runner: Runner = default_runner) -> None:
+    """Create (idempotently) the SELECT-only role the generator agent queries the database with."""
+    argv = ["docker", "exec", "-i", container, "psql", "-U", "postgres", "-d", dbname,
+            "-X", "-q", "-v", "ON_ERROR_STOP=1"]
+    proc = runner(argv, _READONLY_ROLE_SQL)
+    if proc.returncode != 0:
+        raise DbError(proc.stderr.strip() or f"psql exited with {proc.returncode}")

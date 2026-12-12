@@ -40,8 +40,12 @@ def test_claude_command_and_parse(tmp_path):
     assert argv[:2] == ["claude", "-p"]
     assert argv[argv.index("--model") + 1] == "opus"
     assert json.loads(argv[argv.index("--json-schema") + 1])["properties"]["verdict"]["type"] == "string"
-    assert "/x" in argv
-    assert any("Bash(docker exec aiscr-webamcr-db-1 psql:*)" in a for a in argv)
+    assert "--add-dir" not in argv
+    tools = argv[argv.index("--allowedTools") + 1].split(",")
+    assert "Bash(docker exec aiscr-webamcr-db-1 psql -U amcr_import_readonly:*)" in tools
+    assert "Write(./**)" in tools and "Edit(./**)" in tools
+    assert "Write" not in tools and "Edit" not in tools  # unscoped rules allow writing anywhere
+    assert argv[argv.index("--permission-mode") + 1] == "default"
     assert fake.stdin == "do it" and fake.cwd == tmp_path
 
 

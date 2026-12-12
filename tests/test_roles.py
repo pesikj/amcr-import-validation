@@ -58,7 +58,7 @@ def test_generator_prompt_contains_history_and_paths(tmp_path):
     assert run_generator(be, cfg(tmp_path), r, history) == GEN
     call = be.calls[0]
     assert "x-attack" in call.prompt and "/w" in call.prompt and "/e" in call.prompt
-    assert "docker exec aiscr-webamcr-db-1 psql" in call.prompt
+    assert "docker exec aiscr-webamcr-db-1 psql -U amcr_import_readonly" in call.prompt
     assert call.allow_db_shell is True and call.workdir == r.path
     assert call.read_dirs == [Path("/w"), Path("/e")]
     assert json.loads(r.generator_result_json.read_text())["attack_id"] == "dup-idents"
