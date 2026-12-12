@@ -6,12 +6,13 @@
 
 **Architecture:** Deterministic Python orchestrator (`src/amcr_import_validation/`) owns all I/O with the stack (HTTP admin, Postgres, Fedora; no direct Redis access). LLM roles are invoked through headless CLIs (`claude -p`, `codex exec`) behind one `AgentBackend` interface returning schema-validated JSON. Every round writes its artifacts into `runs/<ts>/round-NNN/`.
 
-**Tech Stack:** Python 3.15, uv, httpx, psycopg[binary] 3, jsonschema, pytest, pytest-httpx not used (use `httpx.MockTransport`).
+**Tech Stack:** Python 3.15, uv, pydantic 2 + pydantic-settings, httpx, psycopg[binary] 3, pytest, pytest-httpx not used (use `httpx.MockTransport`).
 
 **Spec:** `docs/superpowers/specs/2026-12-12-import-break-agents-design.md`
 
 ## Global Constraints
 
+- All data/config types are pydantic v2 `BaseModel`s (no `dataclasses`); JSON in/out via `model_validate_json` / `model_dump_json`; agent output schemas generated with `model_json_schema()`.
 - Python `>=3.15`; package `amcr_import_validation` under `src/`; console script `amcr-import-validation`.
 - Webamcr base URL default `http://localhost:8000`; login `POST /accounts/login/` with fields `username` (the user's email — `USERNAME_FIELD = "email"`), `password`, `csrfmiddlewaretoken`.
 - Upload `POST /admin/import-data/` multipart: `data_file` (zip), `performed_action` ∈ `insert|update|delete`, `null_values` (str, ≤200 chars, optional), `continue_on_error` (checkbox: send `"on"` or omit), `csrfmiddlewaretoken`.
@@ -39,9 +40,9 @@
 ```
 src/amcr_import_validation/
   __init__.py          main() -> cli.main
-  config.py            Config dataclasses, load from env + config.toml
+  config.py            Config (pydantic-settings), load from env + config.toml
   agents.py            AgentBackend, ClaudeCli, CodexCli, AgentError
-  schemas/             expected.schema.json, static_verdict.schema.json, live_verdict.schema.json
+  models.py            pydantic models for agent outputs + history: Expected, GeneratorResult, StaticVerdict, LiveVerdict, HistoryEntry
   batch.py             RoundDir paths, read batch CSVs, collect idents per file
   webamcr.py           WebamcrClient, JobResult, PreconditionError
   maintenance.py       is_maintenance_on(dsn) SQL check
@@ -65,11 +66,11 @@ config.toml            default role config
 
 **Interfaces:**
 - Produces:
-  - `@dataclass(frozen=True) RoleConfig(cli: Literal["claude","codex"], model: str)`
-  - `@dataclass(frozen=True) Config(base_url: str, admin_user: str, admin_password: str, db_dsn: str, fedora_base_url: str, fedora_user: str, fedora_password: str, webamcr_dir: Path, export_sql_dir: Path, runs_dir: Path, roles: dict[str, RoleConfig], stuck_timeout_s: int = 600, poll_interval_s: float = 3.0, db_container: str = "aiscr-webamcr-db-1")`
-  - `load_config(config_path: Path, env: Mapping[str, str]) -> Config` — raises `ValueError` naming each missing required env var (`AMCR_ADMIN_USER`, `AMCR_ADMIN_PASSWORD`).
+  - `class RoleConfig(BaseModel, frozen=True): cli: Literal["claude","codex"]; model: str`
+  - `class Config(BaseSettings, frozen=True)` with env prefix `AMCR_` and fields `(base_url: str, admin_user: str, admin_password: str, db_dsn: str, fedora_base_url: str, fedora_user: str, fedora_password: str, webamcr_dir: Path, export_sql_dir: Path, runs_dir: Path, roles: dict[str, RoleConfig], stuck_timeout_s: int = 600, poll_interval_s: float = 3.0, db_container: str = "aiscr-webamcr-db-1")`
+  - `load_config(config_path: Path, env: Mapping[str, str]) -> Config` — roles and tuning values from TOML, the rest from `env`; raises `ValueError` naming each missing required env var (`AMCR_ADMIN_USER`, `AMCR_ADMIN_PASSWORD`) (convert pydantic `ValidationError`).
 
-- [ ] **Step 1:** Add deps with `uv add httpx "psycopg[binary]" jsonschema` and `uv add --dev pytest`; add `runs/` and `.env` to `.gitignore`. Write `config.toml` with roles `generator` (claude/opus), `static_evaluator` and `live_evaluator` (codex/`codex-terra` placeholder — user fills exact id).
+- [ ] **Step 1:** Add deps with `uv add pydantic pydantic-settings httpx "psycopg[binary]"` and `uv add --dev pytest`; add `runs/` and `.env` to `.gitignore`. Write `config.toml` with roles `generator` (claude/opus), `static_evaluator` and `live_evaluator` (codex/`codex-terra` placeholder — user fills exact id).
 - [ ] **Step 2: Write failing tests**
 
 ```python
@@ -102,12 +103,12 @@ def test_unknown_cli_rejected(tmp_path): ...  # roles.generator.cli = "gpt" -> V
 - Consumes: `RoleConfig`.
 - Produces:
   - `class AgentError(Exception)` (carries `stdout`, `stderr`, `returncode`).
-  - `@dataclass AgentCall(prompt: str, workdir: Path, schema_path: Path, read_dirs: list[Path], allow_db_shell: bool = False)`
-  - `class AgentBackend(Protocol): def run(self, call: AgentCall) -> dict`
-  - `ClaudeCli(model: str, runner: Callable[[list[str], str | None, Path], CompletedProcess] = default_runner)` — command: `claude -p --model <model> --output-format json --json-schema <schema json string> --permission-mode acceptEdits --add-dir <each read_dir> --allowedTools "Read,Grep,Glob,Write,Edit" [+ "Bash(docker exec <db_container> psql:*)" when allow_db_shell]`, prompt on stdin, `cwd=workdir`. Parse stdout JSON; structured result is in `structured_output` (fallback: parse `result` as JSON).
-  - `CodexCli(model: str, runner=...)` — command: `codex exec -m <model> --sandbox read-only --skip-git-repo-check -C <workdir> --output-schema <schema_path> -o <workdir>/.last_message.json -` (prompt on stdin; `read_dirs` passed as `--add-dir` is *not* used because sandbox is read-only — instead the prompt names absolute paths, readable under read-only sandbox). Parse `.last_message.json`.
+  - `class AgentCall(BaseModel): prompt: str; workdir: Path; output_model: type[BaseModel]; read_dirs: list[Path] = []; allow_db_shell: bool = False`
+  - `class AgentBackend(Protocol): def run(self, call: AgentCall) -> BaseModel` (returns an instance of `call.output_model`)
+  - `ClaudeCli(model: str, runner: Callable[[list[str], str | None, Path], CompletedProcess] = default_runner)` — command: `claude -p --model <model> --output-format json --json-schema <json.dumps(output_model.model_json_schema())> --permission-mode acceptEdits --add-dir <each read_dir> --allowedTools "Read,Grep,Glob,Write,Edit" [+ "Bash(docker exec <db_container> psql:*)" when allow_db_shell]`, prompt on stdin, `cwd=workdir`. Parse stdout JSON; structured result is in `structured_output` (fallback: parse `result` as JSON).
+  - `CodexCli(model: str, runner=...)` — command: `codex exec -m <model> --sandbox read-only --skip-git-repo-check -C <workdir> --output-schema <workdir>/.output_schema.json (written from `output_model.model_json_schema()`) -o <workdir>/.last_message.json -` (prompt on stdin; `read_dirs` passed as `--add-dir` is *not* used because sandbox is read-only — instead the prompt names absolute paths, readable under read-only sandbox). Parse `.last_message.json`.
   - `make_backend(role: RoleConfig) -> AgentBackend`
-  - Both validate the parsed dict against `schema_path` with `jsonschema`; non-zero exit, unparsable output, or schema violation → `AgentError`.
+  - Both parse with `output_model.model_validate(...)`; non-zero exit, unparsable output, or pydantic `ValidationError` → `AgentError`.
 
 - [ ] **Step 1: Write failing tests** using a fake `runner` that records argv and returns canned stdout:
 
@@ -126,28 +127,28 @@ def test_schema_violation_raises(tmp_path): ...            # {"verdict": 5} -> A
 ```
 
 - [ ] **Step 2:** Run → FAIL. **Step 3:** Implement. **Step 4:** Run → PASS.
-- [ ] **Step 5: Manual smoke** (not in CI): `uv run python -c "..."` calling each backend with a trivial schema `{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"]}` and prompt "Return ok=true". Expected: `{'ok': True}` from both. Adjust flag spelling if a CLI rejects one, and record the fix in the test.
+- [ ] **Step 5: Manual smoke** (not in CI): `uv run python -c "..."` calling each backend with `output_model` `class Ok(BaseModel): ok: bool` and prompt "Return ok=true". Expected: `Ok(ok=True)` from both. Adjust flag spelling if a CLI rejects one, and record the fix in the test.
 - [ ] **Step 6:** Commit `feat: claude and codex CLI backends`.
 
 ---
 
-### Task 3: Schemas and batch/round directory model
+### Task 3: Output models and batch/round directory model
 
 **Files:**
-- Create: `src/amcr_import_validation/schemas/{expected,static_verdict,live_verdict,generator_result}.schema.json`, `src/amcr_import_validation/batch.py`, `tests/test_batch.py`
+- Create: `src/amcr_import_validation/models.py`, `src/amcr_import_validation/batch.py`, `tests/test_models.py`, `tests/test_batch.py`
 
 **Interfaces:**
 - Produces:
-  - Schemas (JSON Schema draft 2020-12):
-    - `expected`: `{performed_action: insert|update|delete, continue_on_error: bool, null_values: string, batch_outcome: "accepted"|"rejected_at_validation"|"partially_accepted", records: [{file: str, ident: str, outcome: "created"|"updated"|"deleted"|"untouched"|"rejected", fields?: object, reason?: str}], side_effects?: [str]}`
-    - `generator_result`: `{attack_id: str (slug), title: str, hypothesis: str, files: [str]}` (the generator also writes files to disk, see Task 7)
-    - `static_verdict`: `{verdict: "run"|"reject", confidence: number 0..1, predicted_failure: str, reasoning: str, code_refs: [str]}`
-    - `live_verdict`: `{outcome: "code_bug"|"wrong_expectation"|"unclear_intent"|"ok", category: "crash"|"stuck"|"not_saved"|"wrong_update"|"wrong_delete"|"validation_gap"|"false_rejection"|"report_wrong"|"db_fedora_divergence"|"other", summary: str, evidence: [str], expected_vs_actual: str, code_refs: [str]}`
-  - `@dataclass RoundDir(path: Path)` with properties `batch_dir`, `zip_path`, `attack_md`, `expected_json`, `static_verdict_json`, `pre_snapshot_json`, `post_snapshot_json`, `pre_fedora_json`, `post_fedora_json`, `job_json`, `report_xlsx`, `logs_txt`, `live_verdict_json` (filenames as in spec), `round_dir(run_dir: Path, n: int) -> RoundDir` → `round-001` etc.
+  - Pydantic models in `models.py`, all with `model_config = ConfigDict(extra="forbid")` (enums as `Literal`):
+    - `Expected`: `{performed_action: insert|update|delete, continue_on_error: bool, null_values: string, batch_outcome: "accepted"|"rejected_at_validation"|"partially_accepted", records: [{file: str, ident: str, outcome: "created"|"updated"|"deleted"|"untouched"|"rejected", fields?: object, reason?: str}], side_effects?: [str]}`
+    - `GeneratorResult`: `{attack_id: str (slug), title: str, hypothesis: str, files: [str]}` (the generator also writes files to disk, see Task 7)
+    - `StaticVerdict`: `{verdict: "run"|"reject", confidence: number 0..1, predicted_failure: str, reasoning: str, code_refs: [str]}`
+    - `LiveVerdict`: `{outcome: "code_bug"|"wrong_expectation"|"unclear_intent"|"ok", category: "crash"|"stuck"|"not_saved"|"wrong_update"|"wrong_delete"|"validation_gap"|"false_rejection"|"report_wrong"|"db_fedora_divergence"|"other", summary: str, evidence: [str], expected_vs_actual: str, code_refs: [str]}`
+  - `class RoundDir(BaseModel, frozen=True): path: Path` with properties `batch_dir`, `zip_path`, `attack_md`, `expected_json`, `static_verdict_json`, `pre_snapshot_json`, `post_snapshot_json`, `pre_fedora_json`, `post_fedora_json`, `job_json`, `report_xlsx`, `logs_txt`, `live_verdict_json` (filenames as in spec), `round_dir(run_dir: Path, n: int) -> RoundDir` → `round-001` etc.
   - `zip_batch(rd: RoundDir) -> Path` — zips `batch_dir/*.csv` flat into `batch.zip`.
   - `batch_idents(rd: RoundDir) -> dict[str, list[str]]` — mapper key (csv stem) → values of the **first column** of each row (raw bytes decoded with `errors="replace"`, since attacks may use bad encoding); empty values skipped.
 
-- [ ] **Step 1: Failing tests**: `test_round_dir_naming` (`round-007`), `test_zip_batch_flat` (zip namelist == `["a.csv","b.csv"]`), `test_batch_idents_first_column`, `test_batch_idents_bad_encoding_does_not_crash` (write `b"\xff\xfe..."`), `test_batch_idents_skips_empty` (Review Focus 4), `test_schemas_are_valid` (`Draft202012Validator.check_schema` for each).
+- [ ] **Step 1: Failing tests**: `test_round_dir_naming` (`round-007`), `test_zip_batch_flat` (zip namelist == `["a.csv","b.csv"]`), `test_batch_idents_first_column`, `test_batch_idents_bad_encoding_does_not_crash` (write `b"\xff\xfe..."`), `test_batch_idents_skips_empty` (Review Focus 4), `test_models_reject_bad_enum` (`StaticVerdict(verdict="maybe", …)` → `ValidationError`), `test_models_reject_extra_fields`, `test_model_json_schema_is_closed_object` (each model's `model_json_schema()` has `type: object` and `additionalProperties: false`, which `codex --output-schema` requires).
 - [ ] **Step 2–4:** fail → implement → pass. **Step 5:** Commit `feat: round artifacts and schemas`.
 
 ---
@@ -162,7 +163,7 @@ def test_schema_violation_raises(tmp_path): ...            # {"verdict": 5} -> A
 - Produces:
   - `class PreconditionError(Exception)` (maintenance off, lock busy, login failed — stops the run)
   - `class UploadRejected(Exception)` (form/validation error before a job exists — round-level)
-  - `@dataclass JobResult(job_id: str | None, final_phase: str | None, stuck: bool, upload_rejected: bool, upload_error: str | None, approved: bool, progress_history: list[dict], last_progress: dict | None)`; `to_json() -> dict`.
+  - `class JobResult(BaseModel): job_id: str | None; final_phase: str | None; stuck: bool = False; upload_rejected: bool = False; upload_error: str | None = None; approved: bool = False; progress_history: list[dict] = []; last_progress: dict | None = None` (persist with `model_dump_json`).
   - `class WebamcrClient(base_url, user, password, transport: httpx.BaseTransport | None = None, clock=time.monotonic, sleep=time.sleep)`:
     - `login() -> None` — GET login page, extract `csrfmiddlewaretoken`, POST; failure (still on login page) → `PreconditionError("login failed")`.
     - `upload(zip_path, performed_action, null_values, continue_on_error) -> str` — GET `/admin/import-data/` for CSRF, POST multipart; extract job id from response HTML (regex for `data-import-progress/<id>`; the polling UI embeds it). If no job id: if page indicates lock busy or maintenance off → `PreconditionError`; otherwise raise `UploadRejected(message)` with the form error text.
@@ -231,9 +232,9 @@ def test_schema_violation_raises(tmp_path): ...            # {"verdict": 5} -> A
 **Interfaces:**
 - Consumes: `AgentBackend`, `AgentCall`, `RoundDir`, schemas, `Config`.
 - Produces:
-  - `run_generator(backend, cfg, rd: RoundDir, history: list[dict]) -> dict` — prompt from `generator.md` with placeholders `{webamcr_dir}`, `{export_sql_dir}`, `{round_dir}`, `{history}` (last 30 history lines as JSON), `{db_cmd}`. Calls with `allow_db_shell=True`, `read_dirs=[webamcr_dir, export_sql_dir]`, workdir `rd.path`. After return, asserts `batch/*.csv`, `attack.md`, `expected.json` exist and `expected.json` validates; else `AgentError`.
-  - `run_static(backend, cfg, rd) -> dict` — writes `static_verdict.json`.
-  - `run_live(backend, cfg, rd, db_diff: dict, fedora_diff: dict, job: JobResult) -> dict` — orchestrator first writes `db_diff.json`, `fedora_diff.json`, `job.json`; prompt points at them plus `pre_*`/`post_*`, `report.xlsx`, `logs.txt`; writes `live_verdict.json`.
+  - `run_generator(backend, cfg, rd: RoundDir, history: list[HistoryEntry]) -> GeneratorResult` — prompt from `generator.md` with placeholders `{webamcr_dir}`, `{export_sql_dir}`, `{round_dir}`, `{history}` (last 30 history lines as JSON), `{db_cmd}`. Calls with `allow_db_shell=True`, `read_dirs=[webamcr_dir, export_sql_dir]`, workdir `rd.path`. After return, asserts `batch/*.csv`, `attack.md`, `expected.json` exist and `Expected.model_validate_json` succeeds; else `AgentError`.
+  - `run_static(backend, cfg, rd) -> StaticVerdict` — writes `static_verdict.json`.
+  - `run_live(backend, cfg, rd, db_diff: dict, fedora_diff: dict, job: JobResult) -> LiveVerdict` — orchestrator first writes `db_diff.json`, `fedora_diff.json`, `job.json`; prompt points at them plus `pre_*`/`post_*`, `report.xlsx`, `logs.txt`; writes `live_verdict.json`.
   - Prompt content requirements (the implementer writes the prose):
     - **generator:** goal = make the import crash, hang, lose/miswrite/mis-delete data, accept invalid data, or misreport; one attack per round, different from history; batch = CSVs named `<mapper_key>.csv` with columns exactly as the export SQL (unless the attack is about columns); use real idents/heslar codes from DB via `{db_cmd}` (read-only, `BEGIN READ ONLY`); write `expected.json` describing the *correct* behaviour per the code and `docs/source/06_funkcionalita/administrace.rst`; anti-goal: trivial structural rejections already seen in history.
     - **static evaluator:** trace batch through `core/import_data_mappers.py` and `cron/tasks.py`; `run` only if a misbehaviour is plausible; cite `file:line`.
@@ -252,7 +253,8 @@ def test_schema_violation_raises(tmp_path): ...            # {"verdict": 5} -> A
 **Interfaces:**
 - Consumes: everything above.
 - Produces:
-  - `run_round(n: int, run_dir: Path, deps: Deps) -> dict` (history entry) where `Deps` is a dataclass bundling `cfg`, three backends, `client: WebamcrClient`, `snapshot_fn`, `fedora_fn`, `maintenance_fn`, `logs_fn: Callable[[datetime], str]` (default: `docker logs --since <iso> aiscr-webamcr-web-1` + `aiscr-webamcr-celery_worker-1`).
+  - `class HistoryEntry(BaseModel)` in `models.py`: `round: int; attack_id: str | None; title: str | None; stage: Literal["static_rejected","live","agent_error","upload_rejected"]; outcome: str | None = None; category: str | None = None; summary: str | None = None; reason: str | None = None` — one `model_dump_json()` line per entry in `history.jsonl`.
+  - `run_round(n: int, run_dir: Path, deps: Deps) -> HistoryEntry` where `Deps` is a `BaseModel` (`model_config = ConfigDict(arbitrary_types_allowed=True)`) bundling `cfg`, three backends, `client: WebamcrClient`, `snapshot_fn`, `fedora_fn`, `maintenance_fn`, `logs_fn: Callable[[datetime], str]` (default: `docker logs --since <iso> aiscr-webamcr-web-1` + `aiscr-webamcr-celery_worker-1`).
     Sequence: generate → zip → static (`reject` → entry `{"round": n, "attack_id", "title", "stage": "static_rejected", "reason"}`) → maintenance check (off → `PreconditionError`) → pre snapshots → `client.run_job` → report download → post snapshots → diffs → logs → live verdict → entry `{"round", "attack_id", "title", "stage": "live", "outcome", "category", "summary"}`. `AgentError` at any stage → entry `stage: "agent_error"`; `UploadRejected` → `stage: "upload_rejected"` with the message; not sent to the live evaluator, fed back to the generator via history.
   - `run(cfg, rounds: int, max_minutes: int, run_dir: Path | None) -> Path` — creates `runs/<YYYYmmdd-HHMMSS>/`, logs in once, loops until rounds or time exhausted, appends each entry to `history.jsonl`, regenerates `findings.md` after each round. `PreconditionError` stops the loop with the message printed; exit code 2.
   - `findings.md`: table of `code_bug` rounds (round, category, title, summary, link to round dir), then a section "Needs human judgement" for `unclear_intent`, then counts per stage/outcome.
