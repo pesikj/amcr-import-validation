@@ -73,7 +73,10 @@ def _dump(path: Path, data: object) -> None:
 
 
 def _fail(rd: RoundDir, entry: HistoryEntry, exc: BaseException) -> HistoryEntry:
-    rd.error_txt.write_text("".join(traceback.format_exception(exc)))
+    text = "".join(traceback.format_exception(exc))
+    if isinstance(exc, AgentError):
+        text += f"\n----- agent stdout -----\n{exc.stdout}\n----- agent stderr -----\n{exc.stderr}\n"
+    rd.error_txt.write_text(text)
     return entry
 
 

@@ -159,3 +159,14 @@ def test_time_budget_stops_loop(tmp_path):
     run_dir = run(cfg(tmp_path), rounds=5, max_minutes=60, deps=deps(tmp_path), run_dir=tmp_path / "r",
                   clock=lambda: next(ticks))
     assert len((run_dir / "history.jsonl").read_text().splitlines()) == 1
+
+
+def test_agent_error_output_saved(tmp_path):
+    class Failing:
+        def run(self, call):
+            raise AgentError("claude exited with 1", stdout=OUT, stderr=ERR)
+
+    OUT, ERR = "-".join(["agent", "stdout", "marker"]), "-".join(["agent", "stderr", "marker"])
+    run_round(1, tmp_path, deps(tmp_path, generator=Failing()), [])
+    text = (tmp_path / "round-001" / "error.txt").read_text()
+    assert "agent-stdout-marker" in text and "agent-stderr-marker" in text
