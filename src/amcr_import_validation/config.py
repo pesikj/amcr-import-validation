@@ -20,10 +20,10 @@ class RoleConfig(BaseModel):
 class Config(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    base_url: str = "http://localhost:8000"
+    base_url: str = "https://localhost:8000"
     admin_user: str
     admin_password: str
-    db_dsn: str = "postgresql://postgres@localhost:5432/aiscrrestore"
+    db_name: str = "aiscrrestore"
     fedora_base_url: str = "http://localhost:8081/rest/AMCR"
     fedora_user: str = ""
     fedora_password: str = ""

@@ -27,9 +27,9 @@ model = "terra"
 
 def test_load_config_defaults(tmp_path):
     cfg = load_config(write_toml(tmp_path), CREDS)
-    assert cfg.base_url == "http://localhost:8000"
+    assert cfg.base_url == "https://localhost:8000"
     assert cfg.fedora_base_url == "http://localhost:8081/rest/AMCR"
-    assert cfg.db_dsn == "postgresql://postgres@localhost:5432/aiscrrestore"
+    assert cfg.db_name == "aiscrrestore"
     assert cfg.roles["generator"] == RoleConfig(cli="claude", model="opus")
     assert cfg.stuck_timeout_s == 600
     assert cfg.admin_user == "a@b.cz"
