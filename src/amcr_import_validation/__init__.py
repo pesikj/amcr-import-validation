@@ -1,2 +1,7 @@
+import sys
+
+
 def main() -> None:
-    print("Hello from amcr-import-validation!")
+    from amcr_import_validation.cli import main as cli_main
+
+    sys.exit(cli_main())

@@ -72,7 +72,7 @@ class HistoryEntry(BaseModel):
     round: int
     attack_id: str | None
     title: str | None
-    stage: Literal["static_rejected", "live", "agent_error", "upload_rejected"]
+    stage: Literal["static_rejected", "live", "agent_error", "upload_rejected", "tool_error"]
     outcome: str | None = None
     category: str | None = None
     summary: str | None = None

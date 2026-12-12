@@ -1,0 +1,30 @@
+"""Command line entry point: ``amcr-import-validation run``."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from amcr_import_validation.config import load_config
+from amcr_import_validation.orchestrator import run
+from amcr_import_validation.webamcr import PreconditionError
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="amcr-import-validation",
+                                     description="Agents that try to break the AMCR bulk import.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p_run = sub.add_parser("run", help="run generate/evaluate rounds")
+    p_run.add_argument("--rounds", type=int, default=5)
+    p_run.add_argument("--max-minutes", type=float, default=240)
+    p_run.add_argument("--config", type=Path, default=Path("config.toml"))
+    p_run.add_argument("--resume", type=Path, default=None, help="existing run directory to continue")
+    args = parser.parse_args(argv)
+
+    try:
+        cfg = load_config(args.config)
+        run_dir = run(cfg, rounds=args.rounds, max_minutes=args.max_minutes, run_dir=args.resume)
+    except (PreconditionError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"findings: {run_dir / 'findings.md'}")
+    return 0
