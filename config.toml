@@ -1,0 +1,16 @@
+# Role -> CLI and model. Any role may use either CLI ("claude" or "codex").
+[roles.generator]
+cli = "claude"
+model = "opus"
+
+[roles.static_evaluator]
+cli = "codex"
+model = "gpt-6.1-terra"
+
+[roles.live_evaluator]
+cli = "codex"
+model = "gpt-6.1-terra"
+
+[tuning]
+stuck_timeout_s = 600
+poll_interval_s = 3.0
