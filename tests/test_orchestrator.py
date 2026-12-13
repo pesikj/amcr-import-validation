@@ -6,7 +6,7 @@ import pytest
 from amcr_import_validation.agents import AgentError
 from amcr_import_validation.config import Config, RoleConfig
 from amcr_import_validation.models import GeneratorResult, HistoryEntry, LiveVerdict, StaticVerdict
-from amcr_import_validation.orchestrator import Deps, run, run_round
+from amcr_import_validation.orchestrator import Deps, read_earlier_runs, run, run_round
 from amcr_import_validation.webamcr import JobResult, PreconditionError, UploadRejected
 
 EXPECTED = {"performed_action": "delete", "continue_on_error": True, "null_values": "NULL",
@@ -185,3 +185,46 @@ def test_static_reject_logged(tmp_path, caplog):
     caplog.set_level("INFO", logger="amcr_import_validation")
     run_round(1, tmp_path, deps(tmp_path, static=REJECT), [])
     assert "verdict reject" in caplog.text and "skipping live run" in caplog.text
+
+
+def test_generator_sees_attacks_from_earlier_runs(tmp_path):
+    first = run(cfg(tmp_path), rounds=1, max_minutes=60, deps=deps(tmp_path), run_dir=tmp_path / "20261212-100000")
+    (tmp_path / "20261212-090000").mkdir()  # a run without history.jsonl
+    (tmp_path / "notes.txt").write_text("not a run")
+    prompts = []
+
+    class Recording(Generator):
+        def run(self, call):
+            prompts.append(call.prompt)
+            return super().run(call)
+
+    run(cfg(tmp_path), rounds=2, max_minutes=60, deps=deps(tmp_path, generator=Recording()),
+        run_dir=tmp_path / "20261212-110000")
+    assert first.name in prompts[0] and "attack-1" in prompts[0]
+    # round 2 of the second run sees its own round 1 as well
+    assert "attack-1" in prompts[1] and prompts[1].count("attack-1") == 2
+
+
+def test_resumed_run_is_not_listed_as_earlier_run(tmp_path):
+    run_dir = tmp_path / "r"
+    run(cfg(tmp_path), rounds=1, max_minutes=60, deps=deps(tmp_path), run_dir=run_dir)
+    prompts = []
+
+    class Recording(Generator):
+        def run(self, call):
+            prompts.append(call.prompt)
+            return super().run(call)
+
+    run(cfg(tmp_path), rounds=1, max_minutes=60, deps=deps(tmp_path, generator=Recording()), run_dir=run_dir)
+    assert prompts[0].count("attack-1") == 1
+
+
+def test_read_earlier_runs_skips_unreadable_lines(tmp_path, caplog):
+    good = HistoryEntry(round=1, attack_id="a", title="t", stage="live")
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "history.jsonl").write_text(good.model_dump_json() + "\n{broken\n\n")
+    (tmp_path / "current").mkdir()
+    (tmp_path / "current" / "history.jsonl").write_text(good.model_dump_json() + "\n")
+    assert read_earlier_runs(tmp_path, tmp_path / "current") == [("old", good)]
+    assert "unreadable" in caplog.text
+    assert read_earlier_runs(tmp_path / "missing", tmp_path / "current") == []

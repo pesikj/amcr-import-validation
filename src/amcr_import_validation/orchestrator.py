@@ -85,7 +85,8 @@ def _fail(rd: RoundDir, entry: HistoryEntry, exc: BaseException) -> HistoryEntry
     return entry
 
 
-def run_round(n: int, run_dir: Path, deps: Deps, history: list[HistoryEntry]) -> HistoryEntry:
+def run_round(n: int, run_dir: Path, deps: Deps, history: list[HistoryEntry],
+              earlier: list[tuple[str, HistoryEntry]] = ()) -> HistoryEntry:
     cfg, rd = deps.cfg, round_dir(run_dir, n)
     rd.path.mkdir(parents=True, exist_ok=True)
     attack_id = title = None
@@ -96,7 +97,7 @@ def run_round(n: int, run_dir: Path, deps: Deps, history: list[HistoryEntry]) ->
 
     try:
         step("generating attack (%s %s) …", cfg.roles["generator"].cli, cfg.roles["generator"].model)
-        gen = run_generator(deps.generator, cfg, rd, history)
+        gen = run_generator(deps.generator, cfg, rd, history, earlier)
         attack_id, title = gen.attack_id, gen.title
         zip_batch(rd)
         step("attack '%s' — %s", attack_id, title)
@@ -159,6 +160,27 @@ def _read_history(path: Path) -> list[HistoryEntry]:
     return [HistoryEntry.model_validate_json(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+def read_earlier_runs(runs_dir: Path, exclude: Path) -> list[tuple[str, HistoryEntry]]:
+    """History entries of every run in ``runs_dir`` except ``exclude``, oldest run first.
+
+    Unreadable lines are skipped (with a warning): an old run must not stop a new one.
+    """
+    entries: list[tuple[str, HistoryEntry]] = []
+    if not runs_dir.is_dir():
+        return entries
+    for path in sorted(runs_dir.glob("*/history.jsonl")):
+        if path.parent.resolve() == exclude.resolve():
+            continue
+        for line in path.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                entries.append((path.parent.name, HistoryEntry.model_validate_json(line)))
+            except ValueError as exc:
+                log.warning("Skipping unreadable line in %s: %s", path, exc)
+    return entries
+
+
 def write_findings(run_dir: Path, history: list[HistoryEntry]) -> None:
     def verdict(e: HistoryEntry) -> LiveVerdict | None:
         p = round_dir(run_dir, e.round).live_verdict_json
@@ -198,7 +220,8 @@ def run(cfg: Config, rounds: int, max_minutes: float, run_dir: Path | None = Non
     run_dir.mkdir(parents=True, exist_ok=True)
     history_path = run_dir / "history.jsonl"
     history = _read_history(history_path)
-    log.info("Run directory %s (%d previous rounds)", run_dir, len(history))
+    earlier = read_earlier_runs(cfg.runs_dir, run_dir)
+    log.info("Run directory %s (%d previous rounds, %d rounds in earlier runs)", run_dir, len(history), len(earlier))
     deps = deps or default_deps(cfg)
     start = clock()
     first = max((int(p.name.removeprefix("round-")) for p in run_dir.glob("round-*")), default=0) + 1
@@ -207,7 +230,7 @@ def run(cfg: Config, rounds: int, max_minutes: float, run_dir: Path | None = Non
             if clock() - start > max_minutes * 60:
                 log.info("Time budget of %s min reached, stopping", max_minutes)
                 break
-            entry = run_round(n, run_dir, deps, history)
+            entry = run_round(n, run_dir, deps, history, earlier)
             history.append(entry)
             with history_path.open("a") as fh:
                 fh.write(entry.model_dump_json() + "\n")

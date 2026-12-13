@@ -15,7 +15,7 @@ from amcr_import_validation.db import READONLY_ROLE
 from amcr_import_validation.models import Expected, GeneratorResult, HistoryEntry, LiveVerdict, StaticVerdict
 from amcr_import_validation.webamcr import JobResult
 
-HISTORY_LIMIT = 30
+HISTORY_LIMIT = 300  # attacks listed to the generator, across this run and earlier runs
 REPORT_MAX_ROWS = 2000
 
 
@@ -30,10 +30,35 @@ def db_command(cfg: Config) -> str:
     return f"docker exec {cfg.db_container} psql -U {READONLY_ROLE} -d {cfg.db_name} -X -A -c"
 
 
-def run_generator(backend: AgentBackend, cfg: Config, rd: RoundDir, history: list[HistoryEntry]) -> GeneratorResult:
-    recent = history[-HISTORY_LIMIT:]
-    history_text = "\n".join(h.model_dump_json(exclude_none=True) for h in recent) or "(no previous rounds)"
-    prompt = _prompt("generator", cfg, rd, history=history_text, db_cmd=db_command(cfg))
+def _attack_line(entry: HistoryEntry, run_name: str | None = None) -> str:
+    where = f"run {run_name} round {entry.round}" if run_name else f"round {entry.round}"
+    if entry.stage == "live":
+        result = f"live {entry.outcome}/{entry.category}: {entry.summary or ''}"
+    else:
+        result = f"{entry.stage}: {entry.reason or ''}"
+    return f"- [{where}] `{entry.attack_id}` — {entry.title} → {result.strip()}"
+
+
+def _attack_list(lines: list[str], limit: int) -> str:
+    if not lines:
+        return "(none)"
+    kept = lines[-limit:] if limit > 0 else []
+    omitted = len(lines) - len(kept)
+    return "\n".join(([f"({omitted} older attacks omitted)"] if omitted else []) + kept)
+
+
+def run_generator(backend: AgentBackend, cfg: Config, rd: RoundDir, history: list[HistoryEntry],
+                  earlier: list[tuple[str, HistoryEntry]] = ()) -> GeneratorResult:
+    """``history``: this run's rounds; ``earlier``: (run name, entry) of earlier runs, oldest first.
+
+    Rounds that produced no attack (generator failure) are left out: they cannot be duplicated.
+    """
+    current = [_attack_line(h) for h in history if h.attack_id]
+    previous = [_attack_line(h, name) for name, h in earlier if h.attack_id]
+    current_text = _attack_list(current, HISTORY_LIMIT)
+    earlier_text = _attack_list(previous, HISTORY_LIMIT - min(len(current), HISTORY_LIMIT))
+    prompt = _prompt("generator", cfg, rd, earlier_history=earlier_text, history=current_text,
+                     db_cmd=db_command(cfg))
     result = backend.run(AgentCall(prompt=prompt, workdir=rd.path, output_model=GeneratorResult,
                                    read_dirs=[cfg.webamcr_dir, cfg.export_sql_dir], allow_db_shell=True))
     rd.generator_result_json.write_text(result.model_dump_json(indent=2))

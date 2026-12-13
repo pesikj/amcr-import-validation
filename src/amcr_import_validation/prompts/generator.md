@@ -13,8 +13,26 @@ what happened, and divergence between Postgres and the Fedora repository.
 
 Trivial structural rejections (unknown file name, wrong column count, empty zip) are the
 import *working*. Do not spend a round on them unless you target a specific weakness in how
-they are detected or reported. Do not repeat attacks from the history below; build on what
-was learned (e.g. a handled case suggests a neighbouring unhandled one).
+they are detected or reported.
+
+## Do not repeat earlier attacks
+
+Before designing, read BOTH attack lists at the end of this prompt: the attacks of earlier
+runs and the attacks of this run. Your attack must be new. It is a duplicate, and not
+allowed, if it sends the same kind of input through the same code path as a listed attack,
+even with other identifiers, another mapper using the same field type or validator, another
+`performed_action`, or a new `attack_id`/title. In particular:
+
+- A listed `code_bug` is already known: do not find it again, not even in a variant whose
+  root cause is the same.
+- A listed `ok`, `static_rejected` or `wrong_expectation` shows that path is handled (or was
+  misunderstood): do not retry it unchanged.
+- `upload_rejected`, `agent_error` and `tool_error` rounds never reached a verdict; you may
+  retry one only if you fix what went wrong, and say so in `attack.md`.
+
+Build on what was learned instead: a handled case suggests a neighbouring unhandled one, a
+bug suggests a different code path with a similar weakness. In `attack.md`, name the closest
+listed attack and why yours is different. Your `attack_id` must not occur in the lists.
 
 ## How the import works (read the code, do not guess)
 
@@ -59,6 +77,10 @@ The database is shared and changes between rounds, so re-check the records you u
 Then answer with the JSON object: attack_id (kebab-case slug), title, hypothesis, files
 (the CSV file names you wrote).
 
-## History of previous rounds (most recent last)
+## Attacks of earlier runs (oldest first)
+
+$earlier_history
+
+## Attacks of this run (most recent last)
 
 $history

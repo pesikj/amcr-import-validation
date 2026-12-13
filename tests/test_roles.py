@@ -64,11 +64,38 @@ def test_generator_prompt_contains_history_and_paths(tmp_path):
     assert json.loads(r.generator_result_json.read_text())["attack_id"] == "dup-idents"
 
 
-def test_generator_history_is_capped(tmp_path):
+def test_generator_history_is_capped(tmp_path, monkeypatch):
+    monkeypatch.setattr("amcr_import_validation.roles.HISTORY_LIMIT", 30)
     be = FakeBackend(GEN, write_generator_files)
     history = [HistoryEntry(round=i, attack_id=f"a-{i}", title="t", stage="live") for i in range(50)]
-    run_generator(be, cfg(tmp_path), rd(tmp_path), history)
-    assert "a-49" in be.calls[0].prompt and "a-19" not in be.calls[0].prompt
+    earlier = [("old-run", HistoryEntry(round=1, attack_id="old-attack", title="t", stage="live"))]
+    run_generator(be, cfg(tmp_path), rd(tmp_path), history, earlier)
+    prompt = be.calls[0].prompt
+    assert "`a-49`" in prompt and "`a-20`" in prompt and "`a-19`" not in prompt and "old-attack" not in prompt
+    assert "20 older attacks omitted" in prompt and "1 older attacks omitted" in prompt
+
+
+def test_generator_prompt_lists_earlier_runs_and_current_run(tmp_path):
+    be = FakeBackend(GEN, write_generator_files)
+    current = [HistoryEntry(round=1, attack_id="cur-attack", title="Current", stage="live", outcome="ok",
+                            category="other", summary="handled fine")]
+    earlier = [("20261212-172830", HistoryEntry(round=3, attack_id="old-attack", title="Old", stage="live",
+                                                outcome="code_bug", category="crash", summary="TypeError")),
+               ("20261212-172830", HistoryEntry(round=4, attack_id=None, title=None, stage="agent_error",
+                                                reason="no attack written"))]
+    run_generator(be, cfg(tmp_path), rd(tmp_path), current, earlier)
+    prompt = be.calls[0].prompt
+    old_line = next(line for line in prompt.splitlines() if "old-attack" in line)
+    assert "20261212-172830" in old_line and "code_bug" in old_line and "TypeError" in old_line
+    assert "cur-attack" in prompt and "handled fine" in prompt
+    assert prompt.index("old-attack") < prompt.index("cur-attack")
+    assert "no attack written" not in prompt  # rounds without an attack say nothing about duplicates
+
+
+def test_generator_prompt_without_any_history(tmp_path):
+    be = FakeBackend(GEN, write_generator_files)
+    run_generator(be, cfg(tmp_path), rd(tmp_path), [])
+    assert be.calls[0].prompt.count("(none)") == 2
 
 
 def test_generator_missing_files_raises_agent_error(tmp_path):
